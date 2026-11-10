@@ -3,9 +3,9 @@ import atexit
 import sys
 from time import sleep
 import json
-from datetime import datetime
 
 import obdpi.shared_settings
+from obdpi.csv_manager import CsvManager
 from obdpi.log_manager import LogManager
 from obdpi.obd_manager import ObdManager
 from obdpi.print_manager import PrintManager
@@ -17,7 +17,23 @@ print_man = PrintManager()
 ser_man = SerialManager()
 obd_man = ObdManager(demo_mode=obdpi.shared_settings.is_testing)
 
-FEATURES = ["RPM", "SPEED", "COOLANT_TEMP", "VOLTAGE", "DTC", "BOOST"]
+# --- What gets saved to the drive CSV ---
+# CSV column name -> python-obd command name. Column names follow
+# config/pids.yaml (canonical names, native units). To log another PID,
+# add a line here; the CSV header updates automatically.
+CSV_PIDS = {
+    "ENGINE_RPM": "RPM",                                # rpm
+    "VEHICLE_SPEED": "SPEED",                           # km/h
+    "COOLANT_TEMPERATURE": "COOLANT_TEMP",              # degC
+    "INTAKE_PRESSURE": "INTAKE_PRESSURE",               # kPa (dashboard shows this as BOOST in psi)
+    "CONTROL_MODULE_VOLTAGE": "CONTROL_MODULE_VOLTAGE",  # V
+}
+CSV_COLUMNS = list(CSV_PIDS) + ["DTC_CODES"]  # DTC_CODES: semicolon-separated, blank = none
+
+SAMPLE_PERIOD_SEC = 1.0
+LOG_SUMMARY_EVERY_N_ROWS = 60  # one progress line per minute in the .log
+
+csv_man = None  # created once the OBD connection is up
 
 # --- Serial initialization ---
 @print_man.print_event_decorator("Initialize Serial Connection")
@@ -47,15 +63,27 @@ def get_obd_response(obd_command):
     except Exception as e:
         return "[EXCEPTION] " + str(e)
 
-# --- Take snapshot ---
-def get_snapshot(commands):
-    snap = {"timestamp": datetime.now().isoformat()}
-    for cmd in commands:
-        snap[cmd] = get_obd_response(cmd)
-    return snap
+# --- Read all PIDs once (numbers for the CSV) ---
+def get_readings():
+    readings = {}
+    for column, command_name in CSV_PIDS.items():
+        try:
+            readings[column] = obd_man.query_value(command_name)
+        except Exception as e:
+            readings[column] = None
+            log_man.add_warning_entry_to_log("Read failed for " + column + ": " + str(e))
+    try:
+        dtcs = obd_man.query_dtcs()
+        readings["DTC_CODES"] = None if dtcs is None else ";".join(dtcs)
+    except Exception as e:
+        readings["DTC_CODES"] = None
+        log_man.add_warning_entry_to_log("Read failed for DTC_CODES: " + str(e))
+    return readings
 
 # --- Main loop ---
 def start(obd_command):
+    global csv_man
+
     # Wait for serial + OBD connection
     while True:
         if init_serial(obdpi.shared_settings.is_testing, obdpi.shared_settings.environment) == "SUCCESS":
@@ -63,17 +91,26 @@ def start(obd_command):
                 break
         sleep(1.0)
 
-    # Continuous data logging
+    # Continuous data logging: readings -> CSV, events -> .log
+    csv_man = CsvManager(CSV_COLUMNS)
+    log_man.add_info_entry_to_log("Writing drive data to " + csv_man.file_path)
+
     while True:
-        snap = get_snapshot(FEATURES)
-        log_man.add_info_entry_to_log(json.dumps(snap))
-        print(json.dumps(snap))
-        sleep(1.0)
+        readings = get_readings()
+        row = csv_man.write_row(readings)
+        print(json.dumps(row))
+
+        if csv_man.row_count % LOG_SUMMARY_EVERY_N_ROWS == 0:
+            log_man.add_info_entry_to_log("Rows written: " + str(csv_man.row_count))
+
+        sleep(SAMPLE_PERIOD_SEC)
 
 # --- Exit handler ---
 @print_man.print_event_decorator("Ending Script")
 @log_man.log_event_decorator("Ending Script", "INFO")
 def end():
+    if csv_man is not None:
+        csv_man.close()
     sys.exit()
 
 # --- Main entry point ---

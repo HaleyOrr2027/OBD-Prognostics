@@ -21,6 +21,61 @@ class ObdManager:
             return True
         return self.obd_connection is not None and self.obd_connection.is_connected()
 
+    # --- Numeric readings for the CSV logger ---
+    # Demo-mode values for query_value, keyed by python-obd command name.
+    DEMO_VALUES = {
+        "RPM": 2500.0,
+        "SPEED": 65.0,
+        "COOLANT_TEMP": 95.0,
+        "INTAKE_PRESSURE": 135.0,
+        "CONTROL_MODULE_VOLTAGE": 12.5,
+    }
+
+    def _ensure_connection(self):
+        # Same reconnect-if-dropped behavior as generate_obd_response
+        if not self.has_obd_connection():
+            self.init_obd_connection(self.serial_connection_id)
+        return self.has_obd_connection()
+
+    def query_value(self, command_name):
+        """Return a reading as a plain float in python-obd's native units, or None.
+
+        No unit text and no unit conversion (INTAKE_PRESSURE stays in kPa,
+        matching config/pids.yaml). None = no reading this poll, which becomes
+        a blank cell in the CSV.
+        """
+        if self.demo_mode:
+            return self.DEMO_VALUES.get(command_name)
+        if not obd.commands.has_name(command_name):
+            return None
+        if not self._ensure_connection():
+            return None
+
+        obd_command = obd.commands[command_name]
+        # Skip unsupported commands
+        if obd_command not in self.obd_connection.supported_commands:
+            return None
+
+        response = self.obd_connection.query(obd_command)
+        if response.is_null():
+            return None
+        magnitude = getattr(response.value, "magnitude", response.value)  # strip units
+        try:
+            return float(magnitude)
+        except (TypeError, ValueError):
+            return None
+
+    def query_dtcs(self):
+        """Return active trouble codes as a list of strings, or None if not connected."""
+        if self.demo_mode:
+            return []
+        if not self._ensure_connection():
+            return None
+        response = self.obd_connection.query(obd.commands.GET_DTC)
+        if response.is_null():
+            return []
+        return [code for (code, desc) in response.value]
+
     def generate_obd_response(self, command):
         # Demo mode
         if self.demo_mode:
