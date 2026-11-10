@@ -11,7 +11,7 @@ class ObdDashboard:
         # comment this for nonfullscreen on Pi
         self.root.attributes("-fullscreen", True)
 
-        self.manager = ObdManager(demo_mode=True) #CHANGE WHEN RUNNING FOR FR
+        self.manager = ObdManager(demo_mode=False) #CHANGE WHEN RUNNING FOR FR
         self.port = "/dev/rfcomm0"   # change if needed
         # self.try_connect()
 

@@ -1,96 +1,79 @@
+# obd_manager.py
 import obd
 
 class ObdManager:
-
     KPA_TO_PSI_CONVERSION_FACTOR = 0.145038
 
     def __init__(self, demo_mode=False):
         self.demo_mode = demo_mode
-        self.obd_connection = ""
+        self.obd_connection = None
+        self.serial_connection_id = None
 
     def init_obd_connection(self, serial_connection_id):
+        self.serial_connection_id = serial_connection_id
         if self.demo_mode:
             return
-
-        if obd.scan_serial():
-            if serial_connection_id in obd.scan_serial():
-                self.obd_connection = obd.OBD(serial_connection_id)
+        if serial_connection_id in obd.scan_serial():
+            self.obd_connection = obd.OBD(serial_connection_id)
 
     def has_obd_connection(self):
         if self.demo_mode:
             return True
-
-        if self.obd_connection != "":
-            if self.obd_connection.is_connected():
-                return True
-            else:
-                return False
-        else:
-            return False
+        return self.obd_connection is not None and self.obd_connection.is_connected()
 
     def generate_obd_response(self, command):
+        # Demo mode
         if self.demo_mode:
-            if command == "SPEED":
-                return "65 kph"
-            elif command == "RPM":
-                return "2500 RPM"
-            elif command == "BOOST":
-                return "5 PSI"
-            elif command == "COOLANT_TEMP":
-                return "95 C"
-            elif command == "VOLTAGE":
-                return "12.5 V"
-            elif command == "DTC":
+            demo_values = {
+                "SPEED": "65 kph",
+                "RPM": "2500 RPM",
+                "BOOST": "5 PSI",
+                "COOLANT_TEMP": "95 C",
+                "VOLTAGE": "12.5 V",
+                "DTC": "[]"
+            }
+            return demo_values.get(command, "0")
+
+        # Reconnect if connection dropped
+        if not self.has_obd_connection():
+            self.init_obd_connection(self.serial_connection_id)
+            if not self.has_obd_connection():
+                return "No OBD connection"
+
+        # Map commands
+        cmd_map = {
+            "RPM": (obd.commands.RPM, "RPM"),
+            "BOOST": (obd.commands.INTAKE_PRESSURE, "PSI"),
+            "SPEED": (obd.commands.SPEED, "kph"),
+            "COOLANT_TEMP": (obd.commands.COOLANT_TEMP, "C"),
+            "VOLTAGE": (obd.commands.CONTROL_MODULE_VOLTAGE, "V"),
+            "DTC": (obd.commands.GET_DTC, "")
+        }
+
+        if command not in cmd_map:
+            return f"'{command}' is unrecognized OBD command"
+
+        obd_command, unit = cmd_map[command]
+
+        # Skip unsupported commands
+        if obd_command not in self.obd_connection.supported_commands:
+            return "Unsupported"
+
+        response = self.obd_connection.query(obd_command)
+
+        if command == "DTC":
+            if response.is_null():
                 return "[]"
-            else:
-                return "0"
+            codes = [code for (code, desc) in response.value]
+            return str(codes)
 
-        if self.has_obd_connection():
-            if command == "RPM":
-                obd_command = obd.commands.RPM
-                obd_unit = str(obd.Unit.RPM)
+        if response.is_null():
+            return "No OBD response"
 
-            elif command == "BOOST":
-                obd_command = obd.commands.INTAKE_PRESSURE
-                obd_unit = str(obd.Unit.PSI)
+        value = float(response.value.magnitude)
 
-            elif command == "SPEED":
-                obd_command = obd.commands.SPEED
-                obd_unit = "kph"
+        # Convert kPa to PSI for BOOST
+        if command == "BOOST":
+            value = round(value * self.KPA_TO_PSI_CONVERSION_FACTOR, 3)
 
-            elif command == "COOLANT_TEMP":
-                obd_command = obd.commands.COOLANT_TEMP
-                obd_unit = "C"
-
-            elif command == "VOLTAGE":
-                obd_command = obd.commands.CONTROL_MODULE_VOLTAGE
-                obd_unit = "V"
-
-            elif command == "DTC":
-                obd_command = obd.commands.GET_DTC
-                obd_unit = ""
-
-            else:
-                return "'" + command + "' is unrecognized OBD command"
-
-            obd_response = self.obd_connection.query(obd_command)
-
-            if command == "DTC":
-                if obd_response.is_null():
-                    return "[]"
-                codes = [code for (code, desc) in obd_response.value]
-                return str(codes)
-
-            if not obd_response.is_null():
-                value = float(obd_response.value.magnitude)
-
-                if command == "BOOST":
-                    value = value * self.KPA_TO_PSI_CONVERSION_FACTOR
-                    value = round(value, 3)
-
-                return str(value) + " " + obd_unit
-            else:
-                return "No OBD response"
-
-        else:
-            return "No OBD connection"
+        return f"{value} {unit}"
