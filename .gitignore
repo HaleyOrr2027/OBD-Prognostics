@@ -21,3 +21,6 @@ outputs/plots/*.png
 outputs/evaluation/truck_c1500_*
 outputs/plots/truck_c1500_*
 !outputs/plots/poster_mode_detection.png
+!outputs/plots/pi_test1_modes.png
+!outputs/plots/pi_test2_modes.png
+!outputs/plots/pi_test3_modes.png
