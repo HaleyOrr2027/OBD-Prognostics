@@ -1,5 +1,45 @@
+import ast
 import tkinter as tk                # lets you create a window + UI
 from obd_manager import ObdManager  # class that talks to the car
+from csv_manager import CsvManager  # saves each reading to data/pi_drives/<time>.csv
+
+# Columns in the drive CSV (canonical names from config/pids.yaml, native units)
+CSV_COLUMNS = [
+    "ENGINE_RPM",              # rpm
+    "VEHICLE_SPEED",           # km/h
+    "COOLANT_TEMPERATURE",     # degC
+    "INTAKE_PRESSURE",         # kPa (the screen shows this as BOOST in psi)
+    "CONTROL_MODULE_VOLTAGE",  # V
+    "DTC_CODES",               # semicolon-separated, blank = none
+]
+
+
+def build_csv_row(speed_num, rpm_num, boost_num, temp_num, voltage_num, dtc):
+    """Turn the numbers the dashboard already read into one CSV row.
+
+    None means "no reading" and becomes a blank cell. Boost comes in as psi
+    (how generate_obd_response returns it) and is stored back in kPa.
+    """
+    intake_kpa = None
+    if boost_num is not None:
+        intake_kpa = round(boost_num / ObdManager.KPA_TO_PSI_CONVERSION_FACTOR, 2)
+
+    dtc_codes = None
+    dtc_text = str(dtc).strip()
+    if dtc_text.startswith("["):  # e.g. "['P0301', 'P0420']" or "[]"
+        try:
+            dtc_codes = ";".join(ast.literal_eval(dtc_text))
+        except (ValueError, SyntaxError):
+            dtc_codes = None
+
+    return {
+        "ENGINE_RPM": rpm_num,
+        "VEHICLE_SPEED": speed_num,
+        "COOLANT_TEMPERATURE": temp_num,
+        "INTAKE_PRESSURE": intake_kpa,
+        "CONTROL_MODULE_VOLTAGE": voltage_num,
+        "DTC_CODES": dtc_codes,
+    }
 
 class ObdDashboard:
     def __init__(self, root):
@@ -11,8 +51,9 @@ class ObdDashboard:
         # comment this for nonfullscreen on Pi
         self.root.attributes("-fullscreen", True)
 
-        self.manager = ObdManager(demo_mode=True) #CHANGE WHEN RUNNING FOR FR
+        self.manager = ObdManager(demo_mode=False) #CHANGE WHEN RUNNING FOR FR
         self.port = "/dev/rfcomm0"   # change if needed
+        self.csv_man = None  # drive CSV, created on the first live reading
         # self.try_connect()
 
 
@@ -220,6 +261,9 @@ class ObdDashboard:
                 else:
                     self.dtc_card.config(text=str(dtc), fg=self.warn)
 
+                # Save the same readings shown on screen (no extra reads from the car)
+                self.save_csv_row(speed_num, rpm_num, boost_num, temp_num, voltage_num, dtc)
+
         else:
             self.status_label.config(text="NO CONNECTION", fg=self.bad)
             self.connection_card.config(text="NO CONNECTION", fg=self.bad)
@@ -232,7 +276,22 @@ class ObdDashboard:
 
         self.root.after(1000, self.update_dashboard)
 
+    def save_csv_row(self, speed_num, rpm_num, boost_num, temp_num, voltage_num, dtc):
+        # Saving must never break the screen, so any error here is ignored.
+        try:
+            if self.csv_man is None:
+                self.csv_man = CsvManager(CSV_COLUMNS)
+            row = build_csv_row(speed_num, rpm_num, boost_num, temp_num, voltage_num, dtc)
+            self.csv_man.write_row(row)
+        except Exception:
+            pass
+
+    def close(self):
+        if self.csv_man is not None:
+            self.csv_man.close()
+
 root = tk.Tk()
 app = ObdDashboard(root)
 root.bind("<Escape>", lambda event: root.destroy())
 root.mainloop()
+app.close()  # save the last rows on a clean exit (rows are also saved every 10 s)
